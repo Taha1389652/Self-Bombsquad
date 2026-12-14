@@ -1383,7 +1383,7 @@ class SoccerGame(bs.TeamGameActivity[Player, Team]):
             st = {'name': name, 'tid': player.team.id,
                   'icon': self._icon_of(player), 'goals': 0, 'assists': 0,
                   'touches': 0, 'shots': 0, 'on_target': 0, 'saves': 0,
-                  'xg': 0.0}
+                  'xg': 0.0, 'player': player}
             self._pstats[id(player)] = st
         return st
 
@@ -1789,6 +1789,15 @@ class SoccerGame(bs.TeamGameActivity[Player, Team]):
             bs.emitfx(chunk_type='spark', count=22, scale=0.8, spread=0.7,
                       position=(self.TV_X + dx, self.TV_Y + 0.7, self.TV_Z))
 
+    @staticmethod
+    def _still_here(st: dict) -> bool:
+        """False once the player has left the game / server."""
+        try:
+            player = st.get('player')
+            return player is not None and bool(player.exists())
+        except Exception:
+            return False
+
     def _update_tv(self) -> None:
         if not self._tv or self.expired:
             return
@@ -1799,6 +1808,9 @@ class SoccerGame(bs.TeamGameActivity[Player, Team]):
                         self._pstat(player)
                 except Exception:
                     babase.print_exception()
+            for key in [k for k, v in self._pstats.items()
+                        if not self._still_here(v)]:
+                del self._pstats[key]
             ranked = sorted(
                 self._pstats.items(),
                 key=lambda kv: (self._points(kv[1]), kv[1]['goals'],
