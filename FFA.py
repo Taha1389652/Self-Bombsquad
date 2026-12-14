@@ -1965,7 +1965,7 @@ class SoccerMap(bs.Map):
         dot(0, 0, 0.3, y + 0.01)
         for sgn in (-1, 1):
             front = sgn * L
-            for depth, half in ((3.0, 3.8), (1.2, 1.8)):
+            for depth, half in ((3.0, 3.6), (1.2, 1.6)):
                 back = front - sgn * depth
                 line(back, -half, back, half)
                 line(front, -half, back, -half)
