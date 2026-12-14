@@ -351,7 +351,8 @@ class _Broadcast:
         self._time_bar = None
         self._poss: list = []
         self._poss_text: list = []
-        self._cards: list = [None, None]
+        self._cards: list = []
+        self._card_gen = 0
 
     def build_panel(self) -> None:
         a = self.act
@@ -498,38 +499,69 @@ class _Broadcast:
         except Exception:
             pass
 
-    CARD_SECS = 5.0
-    CARD_W, CARD_H, CARD_Y = 320.0, 128.0, 84
+    # ------------------------------------------------------------------
+    # Goal cards: shown CARD_DELAY seconds AFTER the GOAL banner is gone.
+    # Every player of the scoring team gets a card (original gold design,
+    # scaled down). Only the scorer's card is gold; teammates use the same
+    # design in their team color.
+    # ------------------------------------------------------------------
+    CARD_SECS = 4.0       # how long each card stays
+    CARD_PAUSE = 0.3      # pause between one card leaving and the next
+    CARD_DELAY = 2.0
+    CARD_SCALE = 0.7
+    CARD_W, CARD_H, CARD_Y = 320.0, 128.0, 64
+    CARD_MAX = 5
+    GOAL_SECS = 4.5
 
-    def show_goal_cards(self, scorer) -> None:
-        """Once per goal: the scorer on his team's side and the best
-        opponent on the other side, then both leave."""
-        if scorer is None or len(self.act.teams) < 2:
+    def show_goal_cards(self, scorer, team=None) -> None:
+        if team is None and scorer is not None:
+            team = scorer.team
+        if team is None:
             return
-        side = scorer.team.id
-        rivals = [p for p in self.act.teams[1 - side].players if p.exists()]
-        rival = max(rivals, default=None,
-                    key=lambda p: self.act._points(self.act._pstat(p)))
+        players = [p for p in team.players if p.exists()]
+        if not players:
+            return
+        players.sort(key=lambda p: (p is not scorer,
+                                    -self.act._points(self.act._pstat(p))))
+        players = players[:self.CARD_MAX]
         self._clear_cards()
-        self.later(0.3, lambda: self._card_in(side, scorer, True))
-        if rival is not None:
-            self.later(0.55, lambda: self._card_in(1 - side, rival, False))
+        self._card_gen += 1
+        gen = self._card_gen
+        side = team.id
+        banner = min(self.GOAL_SECS, self.MAX_SECS - self.FADE_SECS)
+        start = banner + self.FADE_SECS + self.CARD_DELAY
+        queue = [(p, p is scorer) for p in players]
+        self.later(start, lambda: self._next_card(side, queue, gen))
+
+    def _next_card(self, side: int, queue: list, gen: int) -> None:
+        """Show the next player's card; called when the previous left."""
+        if gen != self._card_gen or self.act.expired or self.act._dying():
+            return
+        while queue:
+            player, scored = queue.pop(0)
+            if player.exists():
+                self._card_in(side, player, scored, gen, queue)
+                return
 
     def _clear_cards(self) -> None:
-        for side, ui in enumerate(self._cards):
-            if ui is not None:
+        for ui in self._cards:
+            try:
                 ui.delete()
-                self._cards[side] = None
+            except Exception:
+                pass
+        self._cards = []
 
-    def _card_out(self, side: int, ui: _UI) -> None:
-        if self._cards[side] is not ui:
+    def _card_out(self, ui: _UI) -> None:
+        if ui not in self._cards:
             return
-        self._cards[side] = None
+        self._cards.remove(ui)
         ui.unpop(ui.main[1], ui.main[2], self._sim(0.45))
         self.later(0.5, ui.delete)
 
-    def _card_in(self, side: int, player, scored: bool) -> None:
-        if self.act.expired or not player.exists():
+    def _card_in(self, side: int, player, scored: bool, gen: int,
+                 queue: list) -> None:
+        if (gen != self._card_gen or self.act.expired or self.act._dying()
+                or not player.exists()):
             return
         try:
             st = self.act._pstat(player)
@@ -539,61 +571,69 @@ class _Broadcast:
             babase.print_exception()
             return
         color = tuple(self.act.teams[side].color)[:3]
-        gold, bright = (1.0, 0.72, 0.08), (1.0, 0.93, 0.55)
-        dark = (0.14, 0.09, 0.01)
+        if scored:
+            gold, bright = (1.0, 0.72, 0.08), (1.0, 0.93, 0.55)
+            dark = (0.14, 0.09, 0.01)
+        else:
+            gold = color
+            bright = tuple(min(1.0, c * 0.5 + 0.5) for c in color)
+            dark = tuple(c * 0.15 + 0.02 for c in color)
 
+        k = self.CARD_SCALE
         at = 'bottomLeft' if side == 0 else 'bottomRight'
         m = 1 if side == 0 else -1
-        w, h, y = self.CARD_W, self.CARD_H, self.CARD_Y
+        w, h = self.CARD_W * k, self.CARD_H * k
+        y = self.CARD_Y
         cx = m * (w / 2 + 16)
         left = cx - w / 2
-        if self._cards[side] is not None:
-            self._cards[side].delete()
         ui = _UI()
-        self._cards[side] = ui
+        self._cards.append(ui)
         ui.main = (at, cx, y, w, h, gold)
 
-        ui.rrect(at, cx, y, w + 22, h + 22, 27, gold, 0.1)
-        ui.rrect(at, cx, y, w + 13, h + 13, 23, gold, 0.18)
-        ui.rrect(at, cx, y, w + 6, h + 6, 20, gold)
-        ui.rrect(at, cx, y, w + 1, h + 1, 17, bright)
-        ui.rrect(at, cx, y, w - 4, h - 4, 15, dark)
+        ui.rrect(at, cx, y, w + 22 * k, h + 22 * k, 27 * k, gold, 0.1)
+        ui.rrect(at, cx, y, w + 13 * k, h + 13 * k, 23 * k, gold, 0.18)
+        ui.rrect(at, cx, y, w + 6 * k, h + 6 * k, 20 * k, gold)
+        ui.rrect(at, cx, y, w + 1 * k, h + 1 * k, 17 * k, bright)
+        ui.rrect(at, cx, y, w - 4 * k, h - 4 * k, 15 * k, dark)
         for dx, width, alpha in ((-40, 34, 0.09), (6, 12, 0.14),
                                  (92, 46, 0.07)):
-            streak = ui.img(at, cx + dx, y, width, h - 16, gold, 'white',
-                            alpha)
+            streak = ui.img(at, cx + dx * k, y, width * k, h - 16 * k, gold,
+                            'white', alpha)
             streak.rotate = -28.0
         for yy, width in ((y + h / 2 + 1, w * 0.45), (y - h / 2 - 1, w * 0.6)):
-            ui.img(at, cx, yy, width, 2.5, (1, 1, 0.85), 'white', 0.95)
+            ui.img(at, cx, yy, width, 2.5 * k, (1, 1, 0.85), 'white', 0.95)
 
-        fx = left + 48
-        ui.img(at, fx, y + 4, 92, 92, gold, 'circle', 0.25)
-        ui.img(at, fx, y + 4, 80, 80, bright, 'circle')
-        ui.img(at, fx, y + 4, 74, 74, tuple(c * 0.6 for c in color), 'circle')
+        fx = left + 48 * k
+        ui.img(at, fx, y + 4 * k, 92 * k, 92 * k, gold, 'circle', 0.25)
+        ui.img(at, fx, y + 4 * k, 80 * k, 80 * k, bright, 'circle')
+        ui.img(at, fx, y + 4 * k, 74 * k, 74 * k,
+               tuple(c * 0.6 for c in color), 'circle')
         if icon is not None:
-            ui.icon(at, fx, y + 4, 68, icon)
+            ui.icon(at, fx, y + 4 * k, 68 * k, icon)
 
-        tx = left + 206
-        ui.text(at, tx, y + 34, name, (1, 1, 1), 1.05, maxwidth=200,
-                shadow=1.0)
-        ui.img(at, tx, y + 14, 206, 7, gold, 'white', 0.25)
-        ui.img(at, tx, y + 14, 204, 2.5, bright, 'white')
+        tx = left + 206 * k
+        ui.text(at, tx, y + 34 * k, name, (1, 1, 1), 1.05 * k,
+                maxwidth=200 * k, shadow=1.0)
+        ui.img(at, tx, y + 14 * k, 206 * k, 7 * k, gold, 'white', 0.25)
+        ui.img(at, tx, y + 14 * k, 204 * k, 2.5 * k, bright, 'white')
         for i, (label, key) in enumerate(
                 (('GOALS', 'goals'), ('SHOTS', 'shots'), ('SAVES', 'saves'))):
-            sx = tx + (i - 1) * 68
-            ui.text(at, sx, y - 12, str(st[key]), gold, 1.4, shadow=1.0)
-            ui.text(at, sx, y - 45, label, (0.82, 0.8, 0.74), 0.45,
-                    maxwidth=62)
+            sx = tx + (i - 1) * 68 * k
+            ui.text(at, sx, y - 12 * k, str(st[key]), gold, 1.4 * k,
+                    shadow=1.0)
+            ui.text(at, sx, y - 45 * k, label, (0.82, 0.8, 0.74), 0.45 * k,
+                    maxwidth=62 * k)
 
         if scored:
-            rx, ry = cx + m * (w / 2 - 52), y + h / 2 + 2
+            rx, ry = cx + m * (w / 2 - 52 * k), y + h / 2 + 2 * k
             turn = -20.0 * m
             for dw, dh, col, alpha in ((12, 36, gold, 0.25), (0, 28, gold, 1.0),
                                        (-4, 23, dark, 1.0)):
-                strip = ui.img(at, rx, ry, 168 + dw, dh, col, 'white', alpha)
+                strip = ui.img(at, rx, ry, (168 + dw) * k, dh * k, col,
+                               'white', alpha)
                 strip.rotate = turn
-            label = ui.text(at, rx, ry, 'Scored a Goal !!!', bright, 0.68,
-                            maxwidth=156, shadow=1.0)
+            label = ui.text(at, rx, ry, 'Scored a Goal !!!', bright, 0.68 * k,
+                            maxwidth=156 * k, shadow=1.0)
             label.rotate = turn
 
         ui.pop(cx, y, self._sim(0.55))
@@ -602,7 +642,12 @@ class _Broadcast:
         if scored:
             self._burst(ui, at, cx, y, w * 0.55, h * 0.8,
                         (gold, bright, (1, 1, 1)), 22, 1.1)
-        self.later(self.CARD_SECS, lambda: self._card_out(side, ui))
+
+        def _leave() -> None:
+            self._card_out(ui)
+            self.later(0.5 + self.CARD_PAUSE,
+                       lambda: self._next_card(side, queue, gen))
+        self.later(self.CARD_SECS, _leave)
 
     GOLD = (1.0, 0.82, 0.3)
 
@@ -1570,7 +1615,7 @@ class SoccerGame(bs.TeamGameActivity[Player, Team]):
                     pass
             if self._ui is not None:
                 try:
-                    self._ui.show_goal_cards(scorer)
+                    self._ui.show_goal_cards(scorer, team)
                 except Exception:
                     babase.print_exception()
             self._goal_celebration(index)
