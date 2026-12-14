@@ -530,15 +530,25 @@ class _Broadcast:
         side = team.id
         banner = min(self.GOAL_SECS, self.MAX_SECS - self.FADE_SECS)
         start = banner + self.FADE_SECS + self.CARD_DELAY
-        queue = [(p, p is scorer) for p in players]
-        self.later(start, lambda: self._next_card(side, queue, gen))
+        queues = [[(p, p is scorer, side) for p in players]]
+        for other in self.act.teams:
+            if other is team:
+                continue
+            rivals = [p for p in other.players if p.exists()]
+            rivals.sort(key=lambda p: -self.act._points(self.act._pstat(p)))
+            queues.append([(p, False, other.id)
+                           for p in rivals[:self.CARD_MAX]])
+        # Both teams run at the same time, each on its own side of the
+        # screen; inside a team the cards come one after another.
+        for queue in queues:
+            self.later(start, lambda q=queue: self._next_card(q, gen))
 
-    def _next_card(self, side: int, queue: list, gen: int) -> None:
+    def _next_card(self, queue: list, gen: int) -> None:
         """Show the next player's card; called when the previous left."""
         if gen != self._card_gen or self.act.expired or self.act._dying():
             return
         while queue:
-            player, scored = queue.pop(0)
+            player, scored, side = queue.pop(0)
             if player.exists():
                 self._card_in(side, player, scored, gen, queue)
                 return
@@ -646,7 +656,7 @@ class _Broadcast:
         def _leave() -> None:
             self._card_out(ui)
             self.later(0.5 + self.CARD_PAUSE,
-                       lambda: self._next_card(side, queue, gen))
+                       lambda: self._next_card(queue, gen))
         self.later(self.CARD_SECS, _leave)
 
     GOLD = (1.0, 0.82, 0.3)
